@@ -1,0 +1,170 @@
+---
+- name: Deploy WireGuard VPN Server
+  hosts: wireguard
+  become: yes
+  vars:
+    wireguard_port: 51820
+    wireguard_interface: wg0
+    wireguard_network: "10.10.0.0/24"
+    wireguard_server_ip: "10.10.0.1"
+    wireguard_dns: "1.1.1.1, 8.8.8.8"
+    client_count: 3
+
+  tasks:
+    - name: Update apt cache
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+
+    - name: Install WireGuard
+      apt:
+        name:
+          - wireguard
+          - wireguard-tools
+          - qrencode
+        state: present
+
+    - name: Enable IP forwarding
+      sysctl:
+        name: net.ipv4.ip_forward
+        value: '1'
+        sysctl_set: yes
+        state: present
+        reload: yes
+
+    - name: Create WireGuard directory
+      file:
+        path: /etc/wireguard
+        state: directory
+        mode: '0700'
+
+    - name: Generate server private key
+      shell: wg genkey
+      register: server_private_key
+      args:
+        creates: /etc/wireguard/server_private.key
+
+    - name: Save server private key
+      copy:
+        content: "{{ server_private_key.stdout }}"
+        dest: /etc/wireguard/server_private.key
+        mode: '0600'
+      when: server_private_key.changed
+
+    - name: Read server private key
+      slurp:
+        src: /etc/wireguard/server_private.key
+      register: server_private_key_file
+
+    - name: Generate server public key
+      shell: echo "{{ server_private_key_file.content | b64decode | trim }}" | wg pubkey
+      register: server_public_key
+      changed_when: false
+
+    - name: Save server public key
+      copy:
+        content: "{{ server_public_key.stdout }}"
+        dest: /etc/wireguard/server_public.key
+        mode: '0644'
+
+    - name: Get default network interface
+      shell: ip route | grep default | awk '{print $5}' | head -1
+      register: default_interface
+      changed_when: false
+
+    - name: Generate client keys
+      shell: |
+        wg genkey | tee /etc/wireguard/client{{ item }}_private.key | wg pubkey > /etc/wireguard/client{{ item }}_public.key
+        chmod 600 /etc/wireguard/client{{ item }}_private.key
+      args:
+        creates: "/etc/wireguard/client{{ item }}_private.key"
+      loop: "{{ range(1, client_count + 1) | list }}"
+
+    - name: Read client private keys
+      slurp:
+        src: "/etc/wireguard/client{{ item }}_private.key"
+      register: client_private_keys
+      loop: "{{ range(1, client_count + 1) | list }}"
+
+    - name: Read client public keys
+      slurp:
+        src: "/etc/wireguard/client{{ item }}_public.key"
+      register: client_public_keys
+      loop: "{{ range(1, client_count + 1) | list }}"
+
+    - name: Create WireGuard server configuration
+      template:
+        src: wg0.conf.j2
+        dest: /etc/wireguard/wg0.conf
+        mode: '0600'
+      notify: Restart WireGuard
+
+    - name: Create client configuration files
+      template:
+        src: client.conf.j2
+        dest: "/etc/wireguard/client{{ item }}.conf"
+        mode: '0600'
+      loop: "{{ range(1, client_count + 1) | list }}"
+
+    - name: Generate QR codes for clients
+      shell: qrencode -t ansiutf8 < /etc/wireguard/client{{ item }}.conf > /etc/wireguard/client{{ item }}_qr.txt
+      loop: "{{ range(1, client_count + 1) | list }}"
+      changed_when: false
+
+    - name: Enable and start WireGuard
+      systemd:
+        name: "wg-quick@{{ wireguard_interface }}"
+        enabled: yes
+        state: started
+
+    - name: Create credentials summary
+      copy:
+        content: |
+          WireGuard VPN Server
+          ====================
+          Server Public IP: {{ ansible_host }}
+          Server Endpoint: {{ ansible_host }}:{{ wireguard_port }}
+          Server Public Key: {{ server_public_key.stdout }}
+
+          VPN Network: {{ wireguard_network }}
+          Server VPN IP: {{ wireguard_server_ip }}
+
+          Client Configurations:
+          {% for i in range(1, client_count + 1) %}
+          - Client {{ i }}: /etc/wireguard/client{{ i }}.conf (VPN IP: 10.10.0.{{ i + 1 }})
+          {% endfor %}
+
+          To get client config:
+            sudo cat /etc/wireguard/client1.conf
+
+          To show QR code:
+            sudo cat /etc/wireguard/client1_qr.txt
+        dest: /root/wireguard_info.txt
+        mode: '0600'
+
+    - name: Display deployment info
+      debug:
+        msg: |
+          ================================================
+          WireGuard VPN Server Deployed!
+          ================================================
+          Endpoint: {{ ansible_host }}:{{ wireguard_port }}
+          Server Public Key: {{ server_public_key.stdout }}
+
+          VPN Network: {{ wireguard_network }}
+
+          Client configs saved to /etc/wireguard/
+          - client1.conf, client2.conf, client3.conf
+
+          To copy client config to your machine:
+            scp ubuntu@{{ ansible_host }}:/etc/wireguard/client1.conf ./
+
+          To show QR code (scan with WireGuard mobile app):
+            ssh ubuntu@{{ ansible_host }} "sudo cat /etc/wireguard/client1_qr.txt"
+          ================================================
+
+  handlers:
+    - name: Restart WireGuard
+      systemd:
+        name: "wg-quick@{{ wireguard_interface }}"
+        state: restarted

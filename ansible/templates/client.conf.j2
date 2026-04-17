@@ -1,0 +1,10 @@
+[Interface]
+PrivateKey = {{ (client_private_keys.results[item-1].content | b64decode | trim) }}
+Address = 10.10.0.{{ item + 1 }}/24
+DNS = {{ wireguard_dns }}
+
+[Peer]
+PublicKey = {{ server_public_key.stdout }}
+Endpoint = {{ ansible_host }}:{{ wireguard_port }}
+AllowedIPs = 0.0.0.0/0
+PersistentKeepalive = 25
