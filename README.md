@@ -177,3 +177,7 @@ terraform destroy
 - [WireGuard Documentation](https://www.wireguard.com/)
 - [WireGuard Quick Start](https://www.wireguard.com/quickstart/)
 - [Nirvana Labs Documentation](https://docs.nirvanalabs.io)
+
+## License
+
+Apache 2.0 — see [LICENSE](LICENSE.md).
